@@ -1,0 +1,390 @@
+/* ===== 账号管家 account-vault · 页面交互 =====
+ * 双标签：账号（记录列表）/ 我的（同步状态、安全提示、备份）。
+ * 列表：fav 置顶 + 搜索（名称/账号/网址模糊）；密码默认 ●●●●●● 打码，
+ * 眼睛按钮单行明文（revealId 单值，切换新行自动打码旧行）。
+ * 复制走 navigator.clipboard，失败回退隐藏 textarea + execCommand('copy')。
+ */
+(function () {
+  'use strict';
+
+  var VERSION = window.AV.version;
+  var S = window.AV.store;
+
+  var state = { tab: 'vault', q: '', revealId: null }; // revealId: 当前明文行 id（每次只允许一行明文）
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  var toastTimer = null;
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 1800);
+  }
+
+  /* ---------- 搜索高亮 ---------- */
+  function hl(text, q) {
+    if (!q) return esc(text);
+    var lt = String(text).toLowerCase(), lq = q.toLowerCase(), out = '', i = 0, idx;
+    while ((idx = lt.indexOf(lq, i)) >= 0) {
+      out += esc(text.slice(i, idx)) + '<mark>' + esc(text.slice(idx, idx + q.length)) + '</mark>';
+      i = idx + q.length;
+    }
+    return out + esc(text.slice(i));
+  }
+
+  /* ---------- 弹层 / 确认框 ---------- */
+  function openSheet(html) {
+    // 换新 sheetBody 节点：丢弃上一次弹层遗留的监听器
+    var old = $('sheetBody');
+    var fresh = old.cloneNode(false);
+    fresh.innerHTML = html;
+    old.parentNode.replaceChild(fresh, old);
+    $('sheetMask').classList.add('show');
+  }
+  function closeSheet() {
+    $('sheetMask').classList.remove('show');
+    $('sheetBody').innerHTML = '';
+  }
+  var confirmCb = null;
+  function confirmDo(title, msg, danger, cb) {
+    $('modalTitle').textContent = title;
+    $('modalMsg').textContent = msg;
+    var ok = $('modalOk');
+    ok.classList.toggle('danger', !!danger);
+    confirmCb = cb;
+    $('modalMask').classList.add('show');
+  }
+  function closeModal() {
+    $('modalMask').classList.remove('show');
+    confirmCb = null;
+  }
+
+  /* ---------- 复制（clipboard 优先，execCommand 兜底） ---------- */
+  function fallbackCopy(text, okMsg) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.top = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    toast(ok ? okMsg : '复制失败，请长按手动复制');
+  }
+  function copyText(text, okMsg) {
+    if (!text) { toast('内容为空'); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        function () { toast(okMsg); },
+        function () { fallbackCopy(text, okMsg); }
+      );
+      return;
+    }
+    fallbackCopy(text, okMsg);
+  }
+
+  /* ---------- 渲染：账号页 ---------- */
+  function matchQ(r, q) {
+    return (r.title + '\n' + r.account + '\n' + r.url).toLowerCase().indexOf(q) >= 0;
+  }
+
+  function cardHtml(r, q) {
+    var vis = state.revealId === r.id;
+    var html = '<div class="acc-card" data-aid="' + esc(r.id) + '">';
+    html += '<div class="ac-title-row">' +
+      '<button class="fav-btn' + (r.fav ? '' : ' off') + '" data-act="fav" title="收藏置顶">⭐</button>' +
+      '<span class="ac-title">' + hl(r.title, q) + '</span></div>';
+    html += '<div class="ac-row"><span class="ac-label">账号</span>' +
+      '<span class="ac-val' + (r.account ? '' : ' dim') + '">' +
+      (r.account ? hl(r.account, q) : '未填写') + '</span></div>';
+    html += '<div class="ac-row"><span class="ac-label">密码</span>' +
+      '<span class="ac-val pw' + (!r.password ? ' dim' : (vis ? '' : ' mask')) + '">' +
+      (!r.password ? '未填写' : (vis ? hl(r.password, q) : '●●●●●●')) + '</span></div>';
+    if (r.url) html += '<div class="ac-url">🔗 ' + esc(r.url) + '</div>';
+    if (r.note) html += '<div class="ac-note">' + hl(r.note, q) + '</div>';
+    if (r.account || r.password) {
+      html += '<div class="act-row">';
+      if (r.password) html += '<button class="act-btn' + (vis ? ' on' : '') + '" data-act="eye">' +
+        (vis ? '🙈 隐藏' : '👁 显示') + '</button>';
+      if (r.account) html += '<button class="act-btn" data-act="copyAcc">📋 复制账号</button>';
+      if (r.password) html += '<button class="act-btn" data-act="copyPw">🔑 复制密码</button>';
+      html += '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderVault() {
+    var wrap = $('listWrap');
+    if (!S.records.length) {
+      wrap.innerHTML = '<div class="empty-tip"><div class="empty-art">🔐</div>' +
+        '还没有账号记录<br>点右下角「＋ 新增」开始</div>';
+      $('dataVer').textContent = S.meta.ver || '';
+      return;
+    }
+    var q = state.q.trim().toLowerCase();
+    var arr = S.records.slice();
+    if (q) arr = arr.filter(function (r) { return matchQ(r, q); });
+    if (!arr.length) {
+      wrap.innerHTML = '<div class="empty-tip"><div class="empty-art">🔍</div>没有匹配「' +
+        esc(state.q.trim()) + '」的账号记录</div>';
+      return;
+    }
+    arr.sort(function (a, b) {
+      if (a.fav !== b.fav) return a.fav ? -1 : 1; // fav 置顶
+      return b.ts - a.ts;
+    });
+    var html = '';
+    arr.forEach(function (r) { html += cardHtml(r, q); });
+    wrap.innerHTML = html;
+    $('dataVer').textContent = S.meta.ver || '';
+  }
+
+  /* ---------- 渲染：我的页 ---------- */
+  function renderMe() {
+    var server = window.XJ ? window.XJ.getServer() : '';
+    var syncOn = window.XJSync && window.XJSync.state.on;
+    $('meServer').textContent = server || '（本机模式）';
+    $('meSyncState').textContent = syncOn ? '已连接，自动同步中' : '本地模式（未连接数据中心）';
+    $('meVer').textContent = VERSION;
+    $('dataVer').textContent = S.meta.ver || '';
+  }
+
+  function render() {
+    document.querySelectorAll('.tabbar button').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.tab === state.tab);
+    });
+    document.querySelectorAll('.view').forEach(function (v) {
+      v.classList.toggle('active', v.id === 'view-' + state.tab);
+    });
+    $('fab').style.display = state.tab === 'vault' ? '' : 'none';
+    if (state.tab === 'vault') renderVault();
+    else renderMe();
+  }
+
+  /* ---------- 密码生成（12 位：大小写+数字+符号，每类至少 1 个） ---------- */
+  function genPw() {
+    var UP = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    var LOW = 'abcdefghijklmnopqrstuvwxyz';
+    var DG = '0123456789';
+    var SY = '!@#$%^&*?-_=+';
+    var ALL = UP + LOW + DG + SY;
+    var out = [UP, LOW, DG, SY].map(function (g) {
+      return g.charAt(Math.floor(Math.random() * g.length));
+    });
+    while (out.length < 12) out.push(ALL.charAt(Math.floor(Math.random() * ALL.length)));
+    for (var i = out.length - 1; i > 0; i--) { // 洗牌
+      var k = Math.floor(Math.random() * (i + 1));
+      var t = out[i]; out[i] = out[k]; out[k] = t;
+    }
+    return out.join('');
+  }
+
+  /* ---------- 新增 / 编辑表单 ---------- */
+  function sheetForm(id) {
+    var r = id ? S.rec(id) : null;
+    openSheet(
+      '<div class="f-title">' + (r ? '编辑账号' : '新增账号') + '</div>' +
+      '<div class="f-sub">' + (r ? esc(r.title) : '记录家里的网站、宽带、设备等账号') + '</div>' +
+      '<div class="f-field"><label>名称（必填）</label><input id="fTitle" class="f-input" maxlength="30" placeholder="例如：宽带账号、路由器后台" value="' + (r ? esc(r.title) : '') + '"></div>' +
+      '<div class="f-field"><label>账号 / 手机号 / 邮箱</label><input id="fAccount" class="f-input" maxlength="60" autocomplete="off" value="' + (r ? esc(r.account) : '') + '"></div>' +
+      '<div class="f-field"><div class="f-label-row"><label>密码</label><button type="button" id="fGen" class="gen-btn">🎲 生成密码</button></div>' +
+      '<div class="pw-wrap"><input id="fPw" class="f-input" maxlength="60" type="password" autocomplete="new-password" value="' + (r ? esc(r.password) : '') + '">' +
+      '<button type="button" class="pw-eye" id="fPwEye" title="显示/隐藏">👁</button></div></div>' +
+      '<div class="f-field"><label>网址（可选）</label><input id="fUrl" class="f-input" maxlength="120" inputmode="url" placeholder="https://" value="' + (r ? esc(r.url) : '') + '"></div>' +
+      '<div class="f-field"><label>备注（可选）</label><textarea id="fNote" class="f-textarea" maxlength="200" placeholder="办理渠道、续费日期、客服电话…">' + (r ? esc(r.note) : '') + '</textarea></div>' +
+      (r ? '<div class="f-acts2"><button id="fDel" class="btn danger">删除</button></div>' : '') +
+      '<button id="fSave" class="btn primary block f-submit">保存</button>'
+    );
+
+    var pwShown = false;
+    $('fPwEye').addEventListener('click', function () {
+      pwShown = !pwShown;
+      $('fPw').setAttribute('type', pwShown ? 'text' : 'password');
+      this.textContent = pwShown ? '🙈' : '👁';
+    });
+    $('fGen').addEventListener('click', function () {
+      pwShown = true;
+      $('fPw').setAttribute('type', 'text');
+      $('fPwEye').textContent = '🙈';
+      $('fPw').value = genPw();
+      toast('已生成 12 位密码');
+    });
+
+    $('fSave').addEventListener('click', function () {
+      var title = $('fTitle').value.trim();
+      if (!title) { toast('请输入名称'); return; }
+      var f = {
+        title: title,
+        account: $('fAccount').value.trim(),
+        password: $('fPw').value,
+        url: $('fUrl').value.trim(),
+        note: $('fNote').value.trim()
+      };
+      if (r) { S.recUpdate(r.id, f); toast('已保存'); }
+      else { S.recAdd(f); toast('已添加'); }
+      closeSheet();
+    });
+    $('fTitle').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('fAccount').focus(); });
+
+    if (r) {
+      $('fDel').addEventListener('click', function () {
+        closeModal();
+        confirmDo('删除账号', '将删除「' + r.title + '」并同步到其他设备，确定？', true, function () {
+          if (state.revealId === r.id) state.revealId = null;
+          S.recRemove(r.id);
+          closeSheet();
+          toast('已删除');
+        });
+      });
+    }
+    $('fTitle').focus();
+  }
+
+  /* ---------- 备份 ---------- */
+  function exportBackup() {
+    var name = 'account-vault_' + S.todayStr().replace(/-/g, '') + '_v' + VERSION + '.json';
+    var json = JSON.stringify(S.exportJSON(), null, 2);
+    if (window.AndroidBridge && window.AndroidBridge.saveBackup) {
+      try {
+        window.AndroidBridge.saveBackup(json, name);
+        toast('已保存到 bak 目录：' + name);
+        return;
+      } catch (e) { /* 回退浏览器下载 */ }
+    }
+    var blob = new Blob([json], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 3000);
+    toast('已下载备份文件');
+  }
+
+  function bindImport() {
+    $('importInput').addEventListener('change', function () {
+      var file = this.files[0];
+      this.value = '';
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onload = function () {
+        var obj = null;
+        try { obj = JSON.parse(reader.result); } catch (e) { /* 忽略 */ }
+        if (!obj || (!Array.isArray(obj.records) && !Array.isArray(obj.items))) {
+          toast('备份文件格式不对');
+          return;
+        }
+        confirmDo('导入备份', '将按 id 并集合并到现有数据（不覆盖已有内容），确定？', false, function () {
+          S.importJSON(obj);
+          toast('导入完成');
+        });
+      };
+      reader.readAsText(file, 'utf-8');
+    });
+  }
+
+  /* ---------- 事件绑定 ---------- */
+  function bind() {
+    document.querySelectorAll('.tabbar button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.tab = b.dataset.tab;
+        render();
+      });
+    });
+
+    $('fab').addEventListener('click', function () { sheetForm(null); });
+
+    $('btnHome').addEventListener('click', function () {
+      if (window.XJ) location.href = '../../index.html';
+    });
+
+    // 搜索（名称/账号/网址）
+    $('qMain').addEventListener('input', function () {
+      state.q = this.value;
+      $('qClear').style.display = this.value ? '' : 'none';
+      renderVault();
+    });
+    $('qClear').addEventListener('click', function () {
+      $('qMain').value = '';
+      state.q = '';
+      this.style.display = 'none';
+      renderVault();
+    });
+
+    // 列表事件委托：操作按钮；点卡片其他区域 = 编辑
+    $('listWrap').addEventListener('click', function (e) {
+      var card = e.target.closest('.acc-card');
+      if (!card) return;
+      var r = S.rec(card.dataset.aid);
+      if (!r) return;
+      var act = e.target.closest('[data-act]');
+      if (act) {
+        var a = act.dataset.act;
+        if (a === 'fav') { S.recUpdate(r.id, { fav: !r.fav }); return; }
+        if (a === 'eye') {
+          // 单行明文：切换新行时自动打码旧行（revealId 为单值）
+          state.revealId = (state.revealId === r.id) ? null : r.id;
+          render();
+          return;
+        }
+        if (a === 'copyAcc') { copyText(r.account, '已复制'); return; }
+        if (a === 'copyPw') { copyText(r.password, '已复制'); return; }
+        return;
+      }
+      sheetForm(r.id);
+    });
+
+    // 我的页
+    $('opHome').addEventListener('click', function () {
+      if (window.XJ) location.href = '../../index.html';
+    });
+    $('opExport').addEventListener('click', exportBackup);
+    $('opImport').addEventListener('click', function () { $('importInput').click(); });
+    $('opClear').addEventListener('click', function () {
+      confirmDo('清空数据', '将删除全部账号记录并同步到其他设备，确定？', true, function () {
+        state.revealId = null;
+        S.clearAll();
+        toast('已清空');
+      });
+    });
+
+    bindImport();
+
+    // 弹层关闭
+    $('sheetMask').addEventListener('click', function (e) {
+      if (e.target === this) closeSheet();
+    });
+    $('modalCancel').addEventListener('click', closeModal);
+    $('modalOk').addEventListener('click', function () {
+      var cb = confirmCb;
+      closeModal();
+      if (cb) cb();
+    });
+  }
+
+  function init() {
+    bind();
+    render();
+    S.onChange = render;
+    if (window.XJSync) {
+      window.XJSync.onChange = render;
+      window.XJSync.init();
+    }
+    window.addEventListener('focus', render);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) render();
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
