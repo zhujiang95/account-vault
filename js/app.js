@@ -92,6 +92,16 @@
     }
     fallbackCopy(text, okMsg);
   }
+  // 复制全部：名称/账号/密码/网址/备注，每项一行，空项跳过
+  function allText(r) {
+    var lines = [];
+    if (r.title) lines.push('名称：' + r.title);
+    if (r.account) lines.push('账号：' + r.account);
+    if (r.password) lines.push('密码：' + r.password);
+    if (r.url) lines.push('网址：' + r.url);
+    if (r.note) lines.push('备注：' + r.note);
+    return lines.join('\n');
+  }
 
   /* ---------- 渲染：账号页 ---------- */
   function matchQ(r, q) {
@@ -118,6 +128,7 @@
         (vis ? '🙈 隐藏' : '👁 显示') + '</button>';
       if (r.account) html += '<button class="act-btn" data-act="copyAcc">📋 复制账号</button>';
       if (r.password) html += '<button class="act-btn" data-act="copyPw">🔑 复制密码</button>';
+      html += '<button class="act-btn" data-act="copyAll">📑 复制全部</button>';
       html += '</div>';
     }
     html += '</div>';
@@ -339,6 +350,7 @@
         }
         if (a === 'copyAcc') { copyText(r.account, '已复制'); return; }
         if (a === 'copyPw') { copyText(r.password, '已复制'); return; }
+        if (a === 'copyAll') { copyText(allText(r), '已复制全部信息'); return; }
         return;
       }
       sheetForm(r.id);
