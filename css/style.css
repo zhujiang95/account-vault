@@ -130,6 +130,8 @@ mark { background: #ffe89a; color: inherit; padding: 0 1px; border-radius: 3px; 
 .role-chip.on { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
 .role-chip.on i { color: rgba(255, 255, 255, .75); }
 .role-chip:active { transform: scale(.95); }
+.role-add { border-style: dashed; color: var(--ink-3, var(--muted)); }
+.role-add:active { border-style: solid; }
 
 /* ===== 成员分组标题（「全部」视图） ===== */
 .group-h {

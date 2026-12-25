@@ -7,7 +7,7 @@
  * 备份导出：AndroidBridge.saveBackup(json, fileName)
  */
 window.AV = window.AV || {};
-window.AV.version = '1.3.0';
+window.AV.version = '1.3.1';
 
 (function () {
   'use strict';
@@ -15,6 +15,7 @@ window.AV.version = '1.3.0';
   var SEC = 'account.vault';
   var KEY = 'av_vault_v1';
   var KEY_META = 'av_meta_v1';
+  var KEY_ROLES = 'av_roles_v1'; // 自建成员列表（本机维护；跨端经记录 role 字段自动补片）
 
   function emptyMeta() { return { ver: '', ts: 0, dirty: false }; }
 
@@ -73,6 +74,7 @@ window.AV.version = '1.3.0';
   /* ---------- 主体 ---------- */
   var store = {
     records: [],
+    roles: [], // 自建成员（如 我/老婆/儿子/爸爸…，用户自行新增，不预置）
     meta: emptyMeta(),
     onChange: null,
     onQuota: null,
@@ -81,6 +83,24 @@ window.AV.version = '1.3.0';
     newId: newId
   };
   window.AV.store = store;
+
+  // 成员列表 = 自建 ∪ 记录里实际出现过的（跨端同步后另一端自动补片），通用兜底由 UI 处理
+  store.roleList = function () {
+    var out = store.roles.slice();
+    store.records.forEach(function (r) {
+      var v = String(r.role || '').trim();
+      if (v && v !== '通用' && out.indexOf(v) < 0) out.push(v);
+    });
+    return out;
+  };
+  store.roleAdd = function (name) {
+    name = String(name || '').trim().slice(0, 10);
+    if (!name || name === '通用') return false;
+    if (store.roles.indexOf(name) >= 0) return false;
+    store.roles.push(name);
+    saveJSON(KEY_ROLES, store.roles);
+    return true;
+  };
 
   function persist() {
     saveJSON(KEY, store.records);
@@ -101,6 +121,11 @@ window.AV.version = '1.3.0';
     var m = loadJSON(KEY_META, null);
     store.meta = (m && typeof m.ts === 'number') ? m : emptyMeta();
     if (store.meta.dirty === undefined) store.meta.dirty = false;
+    var rl = loadJSON(KEY_ROLES, []);
+    store.roles = Array.isArray(rl)
+      ? rl.map(function (x) { return String(x).trim().slice(0, 10); })
+        .filter(function (x, i, a) { return x && x !== '通用' && a.indexOf(x) === i; })
+      : [];
     // 存量数据补版本号：只生成本地版本号；有存量时标脏等待上传
     if (!store.meta.ver) {
       store.meta = { ver: genVer(), ts: Date.now(), dirty: store.records.length > 0 };

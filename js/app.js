@@ -12,9 +12,12 @@
   var S = window.AV.store;
 
   var state = { tab: 'vault', q: '', role: null, revealId: null }; // role: 角色筛选（null=全部）
-  var ROLES = ['我', '老婆', '儿子', '父母']; // 预设成员；'' = 通用（旧数据/未归类）
+  // 成员由用户在筛选片「＋ 新增成员」自行创建（S.roleList()）；'' = 通用（旧数据/未归类）
 
-  function roleOf(r) { return ROLES.indexOf(r.role) >= 0 ? r.role : ''; }
+  function roleOf(r) {
+    var v = String(r.role || '').trim();
+    return S.roleList().indexOf(v) >= 0 ? v : '';
+  }
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -142,23 +145,53 @@
     return html;
   }
 
-  /* ---------- 角色筛选片（我/老婆/儿子/父母/通用；「全部」= null） ---------- */
+  /* ---------- 成员筛选片（用户自建；「全部」= null，「＋」新建成员） ---------- */
+  var ADD_CHIP = '<button class="role-chip role-add" data-role="__add">＋ 新增成员</button>';
+
   function renderRoleBar() {
     var bar = $('roleBar');
-    if (!S.records.length) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+    var roles = S.roleList();
+    if (!S.records.length && !roles.length) { // 空数据：只给一个新建成员入口
+      bar.style.display = '';
+      bar.innerHTML = ADD_CHIP;
+      return;
+    }
     var chips = [{ v: null, n: '全部' }];
-    ROLES.forEach(function (x) { chips.push({ v: x, n: x }); });
+    roles.forEach(function (x) { chips.push({ v: x, n: x }); }); // 自建 0 计数也显示（避免「加了找不到」）
     chips.push({ v: '', n: '通用' });
     var html = '';
     chips.forEach(function (c) {
       var cnt = c.v === null ? S.records.length
         : S.records.filter(function (r) { return roleOf(r) === c.v; }).length;
-      if (c.v !== null && !cnt) return; // 该成员名下没有记录就不显示筛选片
+      if (c.v === '' && !cnt) return; // 无旧数据/未归类记录时不显示「通用」
       html += '<button class="role-chip' + (state.role === c.v ? ' on' : '') +
         '" data-role="' + esc(c.v === null ? '__all' : c.v) + '">' + esc(c.n) + '<i>' + cnt + '</i></button>';
     });
+    html += ADD_CHIP;
     bar.style.display = '';
     bar.innerHTML = html;
+  }
+
+  /* ---------- 新建成员弹层 ---------- */
+  function openRoleSheet() {
+    openSheet(
+      '<div class="f-title">新增成员</div>' +
+      '<div class="f-sub">比如：我、老婆、儿子、爸爸（10 字以内）</div>' +
+      '<div class="f-field"><input id="rName" class="f-input" maxlength="10" placeholder="成员名称"></div>' +
+      '<button id="rSave" class="btn primary block f-submit">保存</button>'
+    );
+    $('rSave').addEventListener('click', function () {
+      var name = $('rName').value.trim();
+      if (!name) { toast('请输入成员名称'); return; }
+      if (name === '通用') { toast('「通用」为默认分组，无需新建'); return; }
+      if (S.roleList().indexOf(name) >= 0) { toast('该成员已存在'); return; }
+      S.roleAdd(name);
+      closeSheet();
+      state.role = name; // 保存后自动切到新成员筛选
+      render();
+      toast('已新增成员「' + name + '」');
+    });
+    setTimeout(function () { var el = $('rName'); if (el) el.focus(); }, 60);
   }
 
   function renderVault() {
@@ -187,8 +220,8 @@
     });
     var html = '';
     if (state.role === null) {
-      // 「全部」视图：按成员分组（我 → 老婆 → 儿子 → 父母 → 通用）
-      ROLES.concat(['']).forEach(function (role) {
+      // 「全部」视图：按成员分组（自建成员 → 通用兜底）
+      S.roleList().concat(['']).forEach(function (role) {
         var sub = arr.filter(function (r) { return roleOf(r) === role; });
         if (!sub.length) return;
         html += '<div class="group-h"><span>' + esc(role || '通用') + '</span><i>' + sub.length + '</i></div>';
@@ -249,7 +282,7 @@
       '<div class="f-field"><label>所属成员</label><select id="fRole" class="f-input">' +
       (function () {
         var cur = r ? (r.role || '') : '';
-        return [['', '通用']].concat(ROLES.map(function (x) { return [x, x]; })).map(function (o) {
+        return [['', '通用']].concat(S.roleList().map(function (x) { return [x, x]; })).map(function (o) {
           return '<option value="' + esc(o[0]) + '"' + (o[0] === cur ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
         }).join('');
       })() +
@@ -380,8 +413,9 @@
       renderVault();
     });
 
-    // 角色筛选片：「全部」（__all → null）/ 我 / 老婆 / 儿子 / 父母 / 通用（''）
+    // 成员筛选片：「全部」（__all → null）/ 自建成员 / 通用（''）；「＋」新建成员
     $('roleBar').addEventListener('click', function (e) {
+      if (e.target.closest('.role-add')) { openRoleSheet(); return; }
       var chip = e.target.closest('.role-chip');
       if (!chip) return;
       var v = chip.dataset.role;
