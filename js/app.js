@@ -1,6 +1,7 @@
 /* ===== 账号管家 account-vault · 页面交互 =====
  * 双标签：账号（记录列表）/ 我的（同步状态、安全提示、备份）。
- * 列表：fav 置顶 + 搜索（名称/账号/网址模糊）；密码默认 ●●●●●● 打码，
+ * 列表：角色筛选片（我/老婆/儿子/父母/通用，「全部」按成员分组）+
+ * fav 置顶 + 搜索（名称/账号/网址模糊）；卡片账号密码同行压缩、密码默认 ●●●●●● 打码，
  * 眼睛按钮单行明文（revealId 单值，切换新行自动打码旧行）。
  * 复制走 navigator.clipboard，失败回退隐藏 textarea + execCommand('copy')。
  */
@@ -10,7 +11,10 @@
   var VERSION = window.AV.version;
   var S = window.AV.store;
 
-  var state = { tab: 'vault', q: '', revealId: null }; // revealId: 当前明文行 id（每次只允许一行明文）
+  var state = { tab: 'vault', q: '', role: null, revealId: null }; // role: 角色筛选（null=全部）
+  var ROLES = ['我', '老婆', '儿子', '父母']; // 预设成员；'' = 通用（旧数据/未归类）
+
+  function roleOf(r) { return ROLES.indexOf(r.role) >= 0 ? r.role : ''; }
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -96,6 +100,7 @@
   function allText(r) {
     var lines = [];
     if (r.title) lines.push('名称：' + r.title);
+    if (r.role) lines.push('成员：' + r.role);
     if (r.account) lines.push('账号：' + r.account);
     if (r.password) lines.push('密码：' + r.password);
     if (r.url) lines.push('网址：' + r.url);
@@ -114,12 +119,14 @@
     html += '<div class="ac-title-row">' +
       '<button class="fav-btn' + (r.fav ? '' : ' off') + '" data-act="fav" title="收藏置顶">⭐</button>' +
       '<span class="ac-title">' + hl(r.title, q) + '</span></div>';
-    html += '<div class="ac-row"><span class="ac-label">账号</span>' +
+    // 账号+密码同行压缩：账号占余宽（超长省略），密码不超半排，显示明文时允许换行
+    html += '<div class="ac-duo">' +
+      '<span class="ac-cell acc"><i class="ac-label">账号</i>' +
       '<span class="ac-val' + (r.account ? '' : ' dim') + '">' +
-      (r.account ? hl(r.account, q) : '未填写') + '</span></div>';
-    html += '<div class="ac-row"><span class="ac-label">密码</span>' +
-      '<span class="ac-val pw' + (!r.password ? ' dim' : (vis ? '' : ' mask')) + '">' +
-      (!r.password ? '未填写' : (vis ? hl(r.password, q) : '●●●●●●')) + '</span></div>';
+      (r.account ? hl(r.account, q) : '未填写') + '</span></span>' +
+      '<span class="ac-cell pw' + (vis ? ' open' : '') + '"><i class="ac-label">密码</i>' +
+      '<span class="ac-val' + (!r.password ? ' dim' : (vis ? '' : ' mask')) + '">' +
+      (!r.password ? '未填写' : (vis ? hl(r.password, q) : '●●●●●●')) + '</span></span></div>';
     if (r.url) html += '<div class="ac-url">🔗 ' + esc(r.url) + '</div>';
     if (r.note) html += '<div class="ac-note">' + hl(r.note, q) + '</div>';
     if (r.account || r.password) {
@@ -135,17 +142,40 @@
     return html;
   }
 
+  /* ---------- 角色筛选片（我/老婆/儿子/父母/通用；「全部」= null） ---------- */
+  function renderRoleBar() {
+    var bar = $('roleBar');
+    if (!S.records.length) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+    var chips = [{ v: null, n: '全部' }];
+    ROLES.forEach(function (x) { chips.push({ v: x, n: x }); });
+    chips.push({ v: '', n: '通用' });
+    var html = '';
+    chips.forEach(function (c) {
+      var cnt = c.v === null ? S.records.length
+        : S.records.filter(function (r) { return roleOf(r) === c.v; }).length;
+      if (c.v !== null && !cnt) return; // 该成员名下没有记录就不显示筛选片
+      html += '<button class="role-chip' + (state.role === c.v ? ' on' : '') +
+        '" data-role="' + esc(c.v === null ? '__all' : c.v) + '">' + esc(c.n) + '<i>' + cnt + '</i></button>';
+    });
+    bar.style.display = '';
+    bar.innerHTML = html;
+  }
+
   function renderVault() {
     var wrap = $('listWrap');
+    $('dataVer').textContent = S.meta.ver || '';
+    renderRoleBar();
     if (!S.records.length) {
       wrap.innerHTML = '<div class="empty-tip"><div class="empty-art">🔐</div>' +
         '还没有账号记录<br>点右下角「＋ 新增」开始</div>';
-      $('dataVer').textContent = S.meta.ver || '';
       return;
     }
     var q = state.q.trim().toLowerCase();
-    var arr = S.records.slice();
-    if (q) arr = arr.filter(function (r) { return matchQ(r, q); });
+    var arr = S.records.filter(function (r) {
+      if (q && !matchQ(r, q)) return false;
+      if (state.role !== null && roleOf(r) !== state.role) return false;
+      return true;
+    });
     if (!arr.length) {
       wrap.innerHTML = '<div class="empty-tip"><div class="empty-art">🔍</div>没有匹配「' +
         esc(state.q.trim()) + '」的账号记录</div>';
@@ -156,9 +186,18 @@
       return b.ts - a.ts;
     });
     var html = '';
-    arr.forEach(function (r) { html += cardHtml(r, q); });
+    if (state.role === null) {
+      // 「全部」视图：按成员分组（我 → 老婆 → 儿子 → 父母 → 通用）
+      ROLES.concat(['']).forEach(function (role) {
+        var sub = arr.filter(function (r) { return roleOf(r) === role; });
+        if (!sub.length) return;
+        html += '<div class="group-h"><span>' + esc(role || '通用') + '</span><i>' + sub.length + '</i></div>';
+        sub.forEach(function (r) { html += cardHtml(r, q); });
+      });
+    } else {
+      arr.forEach(function (r) { html += cardHtml(r, q); });
+    }
     wrap.innerHTML = html;
-    $('dataVer').textContent = S.meta.ver || '';
   }
 
   /* ---------- 渲染：我的页 ---------- */
@@ -207,6 +246,14 @@
     openSheet(
       '<div class="f-title">' + (r ? '编辑账号' : '新增账号') + '</div>' +
       '<div class="f-sub">' + (r ? esc(r.title) : '记录家里的网站、宽带、设备等账号') + '</div>' +
+      '<div class="f-field"><label>所属成员</label><select id="fRole" class="f-input">' +
+      (function () {
+        var cur = r ? (r.role || '') : '';
+        return [['', '通用']].concat(ROLES.map(function (x) { return [x, x]; })).map(function (o) {
+          return '<option value="' + esc(o[0]) + '"' + (o[0] === cur ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+        }).join('');
+      })() +
+      '</select></div>' +
       '<div class="f-field"><label>名称（必填）</label><input id="fTitle" class="f-input" maxlength="30" placeholder="例如：宽带账号、路由器后台" value="' + (r ? esc(r.title) : '') + '"></div>' +
       '<div class="f-field"><label>账号 / 手机号 / 邮箱</label><input id="fAccount" class="f-input" maxlength="60" autocomplete="off" value="' + (r ? esc(r.account) : '') + '"></div>' +
       '<div class="f-field"><div class="f-label-row"><label>密码</label><button type="button" id="fGen" class="gen-btn">🎲 生成密码</button></div>' +
@@ -237,6 +284,7 @@
       if (!title) { toast('请输入名称'); return; }
       var f = {
         title: title,
+        role: $('fRole').value,
         account: $('fAccount').value.trim(),
         password: $('fPw').value,
         url: $('fUrl').value.trim(),
@@ -329,6 +377,15 @@
       $('qMain').value = '';
       state.q = '';
       this.style.display = 'none';
+      renderVault();
+    });
+
+    // 角色筛选片：「全部」（__all → null）/ 我 / 老婆 / 儿子 / 父母 / 通用（''）
+    $('roleBar').addEventListener('click', function (e) {
+      var chip = e.target.closest('.role-chip');
+      if (!chip) return;
+      var v = chip.dataset.role;
+      state.role = (v === '__all') ? null : v;
       renderVault();
     });
 

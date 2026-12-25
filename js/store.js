@@ -1,13 +1,13 @@
 /* ===== 账号管家 account-vault · 数据存储层 =====
  * localStorage 即时写兜底；宿主模式（window.XJ 存在，../../js/sync.js 提供 XJSync）
  * 单一分区协议同步：account.vault。独立运行（直接打开模块页）为纯 localStorage。
- * 数据模型：record = { id, title≤30, account≤60, password≤60, url≤120, note≤200, fav, ts }
+ * 数据模型：record = { id, title≤30, role≤10, account≤60, password≤60, url≤120, note≤200, fav, ts }
  * 多端合并：按 id 并集（本地优先，XJSync.unionById）；
  * 并发删除可能被旧端"复活"（无墓碑，家庭多端场景可接受）。
  * 备份导出：AndroidBridge.saveBackup(json, fileName)
  */
 window.AV = window.AV || {};
-window.AV.version = '1.2.0';
+window.AV.version = '1.3.0';
 
 (function () {
   'use strict';
@@ -51,6 +51,7 @@ window.AV.version = '1.2.0';
     return {
       id: String(r.id || ''),
       title: String(r.title || '').trim().slice(0, 30),
+      role: String(r.role || '').trim().slice(0, 10),
       account: String(r.account || '').trim().slice(0, 60),
       password: String(r.password || '').slice(0, 60),
       url: String(r.url || '').trim().slice(0, 120),
@@ -134,7 +135,7 @@ window.AV.version = '1.2.0';
   store.recAdd = function (f) {
     var r = normRecord({
       id: newId(),
-      title: f.title, account: f.account, password: f.password,
+      title: f.title, role: f.role, account: f.account, password: f.password,
       url: f.url, note: f.note,
       fav: false, ts: Date.now()
     });
@@ -148,6 +149,7 @@ window.AV.version = '1.2.0';
     if (!r) return;
     patch = patch || {};
     if (patch.title !== undefined) r.title = normRecord({ title: patch.title }).title;
+    if (patch.role !== undefined) r.role = normRecord({ role: patch.role }).role;
     if (patch.account !== undefined) r.account = normRecord({ account: patch.account }).account;
     if (patch.password !== undefined) r.password = normRecord({ password: patch.password }).password;
     if (patch.url !== undefined) r.url = normRecord({ url: patch.url }).url;
